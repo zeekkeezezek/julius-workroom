@@ -2,7 +2,16 @@
 (function(root){
 'use strict';
 const OTHER_WORK_ITEM_ID='__other_work__';
-const defaults={idleCheck:true,juliusCheck:true,sound:true,alarmVolume:'loud',weeklyExerciseTarget:120};
+const dailyExerciseDefaults=Object.freeze({ringFit:10,fitBoxing3:10,plank:30,pedal:10,squat:30,walking:15});
+const defaults={idleCheck:true,juliusCheck:true,sound:true,alarmVolume:'loud',weeklyExerciseTarget:120,dailyExerciseTargets:dailyExerciseDefaults};
+function normalizeDailyExerciseTargets(input){
+  const source=input&&typeof input==='object'&&!Array.isArray(input)?input:{};
+  return Object.fromEntries(Object.entries(dailyExerciseDefaults).map(([key,fallback])=>{
+    const value=source[key],number=(typeof value==='number'||typeof value==='string'&&value.trim()!=='')?Number(value):NaN;
+    const max=key==='plank'||key==='squat'?999:180;
+    return [key,Number.isFinite(number)?Math.min(max,Math.max(1,Math.round(number))):fallback];
+  }));
+}
 const microDefaults=['執筆ファイルを開いた','Blenderを起動した','ZBrushを起動した','MMDを起動した','裁縫道具を出した','作業机を片付けた'].map((label,i)=>({id:'ma_'+i,label}));
 const clone=x=>JSON.parse(JSON.stringify(x));
 const dayKey=ts=>{const d=new Date(ts);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
@@ -14,7 +23,7 @@ function activityFrom(logs,timer,previous={}){
   if(timer?.startedAt)touch(timer.startedAt).started=true;
   return result;
 }
-function fresh(){return {version:12,workItems:[],logs:[],activity:{},exerciseLogs:[],microActions:clone(microDefaults),inbox:[],syncTests:[],settings:{...defaults},ui:{energy:'normal',available:15,period:'today',timerMinutes:15},timer:null}}
+function fresh(){return {version:12,workItems:[],logs:[],activity:{},exerciseLogs:[],microActions:clone(microDefaults),inbox:[],syncTests:[],settings:clone(defaults),ui:{energy:'normal',available:15,period:'today',timerMinutes:15},timer:null}}
 function normalize(input){
   if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Invalid WORKROOM data');
   const version=Number(input.version||0);
@@ -64,12 +73,13 @@ function normalize(input){
   x.exerciseLogs=(x.exerciseLogs||[]).map(l=>{const n={...l,minutes:Number(l.minutes)||0};if(l.measure==='reps'){n.reps=Math.min(999,Math.max(1,Math.round(Number(l.reps)||10)));n.minutes=0}return n});
   x.inbox=x.inbox||[];x.syncTests=x.syncTests||[];
   x.settings={...defaults,...x.settings};x.settings.weeklyExerciseTarget=Math.min(600,Math.max(30,Math.round(Number(x.settings.weeklyExerciseTarget)||120)));
+  x.settings.dailyExerciseTargets=normalizeDailyExerciseTargets(x.settings.dailyExerciseTargets);
   x.ui={energy:'normal',available:15,period:'today',timerMinutes:15,...x.ui};delete x.ui.excludedToday;
   delete x.categories;delete x.bodyDays;
   delete x.app;delete x.appVersion;delete x.exportedAt;
   x.activity=activityFrom(x.logs,x.timer,x.activity);x.version=12;
   return x;
 }
-const api={fresh,normalize,activityFrom,OTHER_WORK_ITEM_ID};root.WorkroomSchema=api;
+const api={fresh,normalize,activityFrom,OTHER_WORK_ITEM_ID,normalizeDailyExerciseTargets};root.WorkroomSchema=api;
 if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

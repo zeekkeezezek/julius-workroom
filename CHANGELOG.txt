@@ -1,3 +1,12 @@
+JULIUS WORKROOM v1.6.0 — DAILY EXERCISE TARGETS + SQUAT / WALKING
+- スクワット（reps）・ウォーキング（minutes）を追加し8種の2列ボタンへ。
+- 同日ログを種目別合算するTODAY'S TARGET。1種でDAILY CLEAR、超過も実数表示。
+- 6種の目標設定をsettingsへ追加、範囲検証／不足値の深い補完／JSON／既存同期に対応。schema 12維持。
+- 運動記録日と目標CLEARを分離。FREE2種・回数型の分数非加算・既存月間／週間集計を維持。
+- 週間達成優先の新規日別CLEAR台詞。編集／削除／日替わり／同期後にログから再計算。
+- WORK・その他作業・手動記録・INBOX・HOME・CALENDAR・6表情・SE・900KB上限・UID制限を変更しない。
+- PWAキャッシュをv1-6-0-daily-exercise-targetsへ更新。
+
 JULIUS WORKROOM v1.5.2 — OTHER WORK
 2026-09-30
 - WORK一覧末尾に仮想カード「その他作業」。通常workItemsへの保存、編集、アーカイブはしない。

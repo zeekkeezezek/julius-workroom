@@ -1,6 +1,6 @@
-const CACHE_NAME='julius-workroom-v1-5-2-other-work';
+const CACHE_NAME='julius-workroom-v1-6-0-daily-exercise-targets';
 const APP_SHELL=[
-  './','./index.html','./manifest.json','./firebase-config.js','./cloud-sync.js?v=1.5.2','./schema.js?v=1.5.2','./work-ui.js?v=1.5.2',
+  './','./index.html','./manifest.json','./firebase-config.js','./cloud-sync.js?v=1.6.0','./schema.js?v=1.6.0','./work-ui.js?v=1.6.0',
   './assets/julius/01_neutral.png','./assets/julius/02_smile.png','./assets/julius/03_focused.png',
   './assets/julius/04_concerned.png','./assets/julius/05_blushing.png','./assets/julius/06_happy.png',
   './assets/icons/icon-180.png','./assets/icons/icon-192.png','./assets/icons/icon-512.png',
