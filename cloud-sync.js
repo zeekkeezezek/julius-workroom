@@ -11,7 +11,7 @@ const CLOUD_PAYLOAD_SAFE_LIMIT=900*1024;
 const state={
   configured:false,auth:null,db:null,user:null,ref:null,unsubscribe:null,
   active:false,paused:false,dirty:false,saving:false,conflict:null,
-  baseRevision:0,lastSyncedHash:null,remote:null,saveTimer:null,
+  baseRevision:0,lastSyncedHash:null,remote:null,saveTimer:null,beginSequence:0,
   persistence:'準備中',status:'local',statusText:'ローカル保存',error:null,setupIssue:null,
   deviceId:getOrCreateDeviceId()
 };
@@ -63,10 +63,14 @@ function rememberSynced(uid,revision,hash){
   catch(error){console.warn('Sync metadata could not be stored',error)}
 }
 function normalizedHash(payload){return hashPayload(WorkroomSchema.normalize(payload))}
-function startupDecision(localHash,remoteHash,remoteRevision,meta){
+function startupDecision(localHash,remoteHash,remoteRevision,meta,remoteRawHash=remoteHash){
   if(!remoteHash)return 'choose';
   if(localHash===remoteHash)return 'synced';
-  if(meta&&localHash===meta.hash&&Number(remoteRevision)>Number(meta.revision||0))return 'adopt-cloud';
+  const trustedMeta=meta?.version===1&&Number.isSafeInteger(meta.revision)&&meta.revision>0&&/^[0-9a-f]{8}$/.test(meta.hash||'');
+  if(!trustedMeta)return 'choose';
+  if(localHash===meta.hash&&Number(remoteRevision)>meta.revision)return 'adopt-cloud';
+  // A pending local save is safe to resume only while the server is still our exact baseline.
+  if(Number(remoteRevision)===meta.revision&&(remoteRawHash===meta.hash||remoteHash===meta.hash))return 'upload-local';
   return 'choose';
 }
 function isConfigured(config){
@@ -148,26 +152,35 @@ function showConflict(remote){
   body.innerHTML=`<div class="syncWarning syncDanger">別端末の更新を検出したため、全体上書きを実行せず停止した。双方のJSONを保存してから、残す側を選べる。</div><div class="syncChoice"><div class="card"><div class="sectionTitle">THIS DEVICE</div><strong>この端末の未同期変更</strong><div class="notice">${escapeHtml(summaryText(data))}<br>更新: ${escapeHtml(formatTime(data.updatedAt))}</div><button class="btn danger" onclick="cloudSyncResolveLocal()">この端末を採用</button></div><div class="card"><div class="sectionTitle">CLOUD</div><strong>別端末の更新</strong><div class="notice">${escapeHtml(summaryText(remote.payload||{}))}<br>更新: ${escapeHtml(formatTime(remote.updatedAt||remote.updatedAtMs))}<br>世代: ${Number(remote.revision)||0}</div><button class="btn primary" onclick="cloudSyncResolveCloud()">クラウドを採用</button></div></div><div class="modalActions"><button class="btn" onclick="cloudSyncDownloadLocal()">この端末のJSON</button><button class="btn" onclick="cloudSyncDownloadCloud()">クラウドJSON</button><button class="btn" onclick="cloudSyncPauseConflict()">閉じて保留</button></div>`;
   openDialog('cloudConflictModal');setStatus('conflict','競合・選択待ち','別端末の更新とこの端末の未同期変更が重なった。');
 }
-async function getServerState(){
+async function getServerState(isCurrent=()=>true){
   try{const snap=await state.ref.get({source:'server'});return snap.exists?snap.data():null}
-  catch(error){setStatus('offline','オフライン・端末に保存','クラウドの最新状態を確認できないため、同期を開始していない。');throw error}
+  catch(error){if(isCurrent())setStatus('offline','オフライン・端末に保存','クラウドの最新状態を確認できないため、同期を開始していない。');throw error}
 }
 async function beginForUser(user){
+  if(state.saving)return;
+  const sequence=++state.beginSequence;
   if(state.unsubscribe){state.unsubscribe();state.unsubscribe=null}
   state.user=user;state.ref=state.db.doc(`users/${user.uid}/workroom/state`);state.active=false;state.paused=false;state.conflict=null;
   setStatus('saving','クラウドを確認中');
-  let remote;try{remote=await getServerState()}catch(_){return}
+  let remote;try{remote=await getServerState(()=>sequence===state.beginSequence&&state.user?.uid===user.uid)}catch(_){return}
+  if(sequence!==state.beginSequence||state.user?.uid!==user.uid)return;
   state.remote=remote;state.baseRevision=Number(remote?.revision)||0;
   const localHash=hashPayload(data),meta=readSyncMeta(user.uid),remoteRevision=Number(remote?.revision)||0;
   let remoteHash;try{remoteHash=remote?.payload?normalizedHash(remote.payload):null}catch(error){setStatus('error','同期を停止した','クラウドのデータ形式を読み込めない。ローカルは維持している。');return}
   // Translate the previous successful v11 fingerprint only when our migrated copy is unchanged.
   try{const original=migrationOriginal||JSON.parse(localStorage.getItem(MIGRATION_BACKUP_KEY)||'null')?.payload;if(meta&&original&&meta.hash===hashPayload(original)&&normalizedHash(original)===localHash)meta.hash=localHash}catch(_){}
-  const decision=startupDecision(localHash,remoteHash,remoteRevision,meta);
+  const remoteRawHash=remote?.payload?hashPayload(remote.payload):null;
+  const decision=startupDecision(localHash,remoteHash,remoteRevision,meta,remoteRawHash);
   if(remote&&remote.payload&&decision==='synced'){
-    state.lastSyncedHash=remoteHash;state.active=true;state.dirty=false;rememberSynced(user.uid,remoteRevision,remoteHash);startListener();setStatus('synced','同期済み');return;
+    state.lastSyncedHash=remoteHash;state.active=true;state.dirty=false;rememberSynced(user.uid,remoteRevision,remoteHash);closeDialog('cloudMigrationModal');closeDialog('cloudConflictModal');startListener();setStatus('synced','同期済み');return;
   }
   if(remote&&remote.payload&&decision==='adopt-cloud'){
     applyRemote(remote,false);return;
+  }
+  if(remote&&remote.payload&&decision==='upload-local'){
+    state.dirty=true;state.active=true;
+    // Recheck both revision and payload inside the transaction, not just this earlier read.
+    await writeLocal(remoteRevision,false,remoteRawHash);return;
   }
   showMigration(remote&&remote.payload?remote:null);
 }
@@ -196,7 +209,7 @@ function applyRemote(remote,downloadLocal){
   restoreTimerRuntime(previous.timer);renderAll();
   closeDialog('cloudMigrationModal');closeDialog('cloudConflictModal');startListener();setStatus('synced','同期済み');
 }
-async function writeLocal(expectedRevision,backupRemote){
+async function writeLocal(expectedRevision,backupRemote,expectedRemoteHash=null){
   if(!state.user||!state.ref||state.saving)return;
   state.saving=true;setStatus('saving','保存中');
   const payload=cleanPayload(data),hash=hashPayload(payload),now=Date.now();
@@ -205,8 +218,8 @@ async function writeLocal(expectedRevision,backupRemote){
   try{
     let nextRevision=expectedRevision+1;
     await state.db.runTransaction(async tx=>{
-      const snap=await tx.get(state.ref),current=snap.exists?(Number(snap.data().revision)||0):0;
-      if(current!==expectedRevision){let error=new Error('revision-conflict');error.code='workroom/revision-conflict';error.remote=snap.exists?snap.data():null;throw error}
+      const snap=await tx.get(state.ref),currentDoc=snap.exists?snap.data():null,current=Number(currentDoc?.revision)||0;
+      if(current!==expectedRevision||(expectedRemoteHash!==null&&(!currentDoc?.payload||hashPayload(currentDoc.payload)!==expectedRemoteHash))){let error=new Error('revision-conflict');error.code='workroom/revision-conflict';error.remote=currentDoc;throw error}
       tx.set(state.ref,{payload,hash,revision:nextRevision,updatedAt:firebase.firestore.FieldValue.serverTimestamp(),updatedAtMs:now,writerId:state.deviceId,schemaVersion:12,appVersion:APP_VERSION});
     });
     state.baseRevision=nextRevision;state.lastSyncedHash=hash;state.remote={payload,hash,revision:nextRevision,updatedAtMs:now,writerId:state.deviceId};state.dirty=hashPayload(data)!==hash;state.active=true;state.conflict=null;rememberSynced(state.user.uid,nextRevision,hash);closeDialog('cloudMigrationModal');closeDialog('cloudConflictModal');setStatus(state.dirty?'saving':'synced',state.dirty?'追加変更の同期待ち':'同期済み');
@@ -233,9 +246,15 @@ function queueLocalSave(){
   clearTimeout(state.saveTimer);state.saveTimer=setTimeout(()=>syncNow(),SAVE_DELAY);
 }
 async function syncNow(){
-  clearTimeout(state.saveTimer);if(!state.active||state.saving||state.conflict||!state.user)return;
+  clearTimeout(state.saveTimer);if(!state.active||state.paused||state.saving||state.conflict||!state.user)return;
   const currentHash=hashPayload(cleanPayload(data));if(currentHash===state.lastSyncedHash&&!state.dirty){setStatus('synced','同期済み');return}
   await writeLocal(state.baseRevision,false);
+}
+function flushPendingSave(){
+  if(state.user&&state.active&&state.dirty&&!state.paused&&!state.conflict&&!state.saving)void syncNow();
+}
+function resumePendingSync(){
+  if(state.user&&!state.paused&&!state.conflict&&!state.saving&&(state.dirty||!state.active))void resume();
 }
 async function signIn(){
   if(!state.configured)return;
@@ -243,11 +262,12 @@ async function signIn(){
   catch(error){setStatus('error','ログイン失敗',friendlyError(error))}
 }
 async function signOut(){
+  state.beginSequence++;state.active=false;state.paused=true;
   closeDialog('cloudMigrationModal');closeDialog('cloudConflictModal');if(state.unsubscribe){state.unsubscribe();state.unsubscribe=null}
   await state.auth.signOut();
 }
-function pause(){state.active=false;state.paused=true;state.dirty=true;closeDialog('cloudMigrationModal');setStatus('local','同期保留・ローカル保存');}
-function pauseConflict(){closeDialog('cloudConflictModal');state.active=false;state.paused=true;setStatus('conflict','競合を保留中','同期は止まっている。設定から状態を確認し、残す側を選んでくれ。')}
+function pause(){state.beginSequence++;state.active=false;state.paused=true;state.dirty=true;closeDialog('cloudMigrationModal');setStatus('local','同期保留・ローカル保存');}
+function pauseConflict(){state.beginSequence++;closeDialog('cloudConflictModal');state.active=false;state.paused=true;setStatus('conflict','競合を保留中','同期は止まっている。設定から状態を確認し、残す側を選んでくれ。')}
 async function chooseLocal(){
   const remote=state.remote;
   if(remote?.payload)backupBeforeReplace(remote.payload,'cloud_before_local_adopt');
@@ -282,11 +302,14 @@ async function init(){
     await state.auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
     state.auth.onAuthStateChanged(user=>{
       if(user)beginForUser(user);
-      else{state.user=null;state.ref=null;state.active=false;state.paused=false;state.dirty=false;state.baseRevision=0;state.lastSyncedHash=null;state.remote=null;state.conflict=null;if(state.unsubscribe){state.unsubscribe();state.unsubscribe=null}setStatus('local','ローカル保存')}
+      else{state.beginSequence++;state.user=null;state.ref=null;state.active=false;state.paused=false;state.dirty=false;state.baseRevision=0;state.lastSyncedHash=null;state.remote=null;state.conflict=null;if(state.unsubscribe){state.unsubscribe();state.unsubscribe=null}setStatus('local','ローカル保存')}
     });
   }catch(error){setStatus('error','Firebase初期化エラー',friendlyError(error))}
-  window.addEventListener('online',()=>{if(state.user&&(state.dirty||!state.active))resume();});
+  window.addEventListener('online',resumePendingSync);
   window.addEventListener('offline',()=>{if(state.user)setStatus('offline','オフライン・端末に保存')});
+  // Best effort only: iOS may suspend networking. A cold start also resumes from the safe baseline.
+  window.addEventListener('pagehide',flushPendingSave);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)flushPendingSave();else if(navigator.onLine)resumePendingSync()});
 }
 
 window.cloudSyncLocalChanged=queueLocalSave;

@@ -1,3 +1,11 @@
+JULIUS WORKROOM v1.6.1 — SYNC RESUME
+- 前回正常同期のUID別hash／revisionとサーバー取得値が一致するときだけ、起動時の未送信ローカルを自動再送。
+- 自動再送のトランザクション内でもrevisionとpayload hashを再確認。双方変更・初回・メタデータ不足・クラウド消失は自動上書きしない。
+- pagehide／背景移行で送信を試み、復帰時は安全条件を再検証。明示保留と競合保留は尊重。
+- 古い起動確認レスポンスの適用と重複送信を抑止。失敗・900KB超過・送信中追加変更は端末に保持。
+- 同一データ確認時は残った選択画面を閉じる。PWAキャッシュはv1-6-1-sync-resume。
+- UI、schema12、Firebase設定／UID制限、WORK、運動、JSON、SEを維持。実機iPhone／本番同期確認は公開後。
+
 JULIUS WORKROOM v1.6.0 — DAILY EXERCISE TARGETS + SQUAT / WALKING
 - スクワット（reps）・ウォーキング（minutes）を追加し8種の2列ボタンへ。
 - 同日ログを種目別合算するTODAY'S TARGET。1種でDAILY CLEAR、超過も実数表示。
