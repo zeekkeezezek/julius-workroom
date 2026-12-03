@@ -2,7 +2,7 @@
   "id": "./",
   "name": "JULIUS WORKROOM — 今日、何をする。",
   "short_name": "WORKROOM",
-  "description": "作業と運動を、ジュリアスへ報告しながら記録する個人用WORKROOM。",
+  "description": "作業を始め、ジュリアスへ報告しながら記録する個人用WORKROOM。",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
@@ -11,8 +11,7 @@
   "theme_color": "#ffffff",
   "orientation": "any",
   "categories": [
-    "productivity",
-    "health"
+    "productivity"
   ],
   "icons": [
     {
@@ -29,18 +28,6 @@
     }
   ],
   "shortcuts": [
-    {
-      "name": "運動を報告",
-      "short_name": "EXERCISE",
-      "url": "./?view=exercise",
-      "icons": [
-        {
-          "src": "assets/icons/icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    },
     {
       "name": "作業一覧",
       "short_name": "WORK",

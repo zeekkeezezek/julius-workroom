@@ -1,3 +1,13 @@
+JULIUS WORKROOM v1.7.0 — WORK FOCUS / schema13
+- 本家を作業専用化。運動UI・履歴・入力・目標・カレンダー・統計・設定・専用反応を撤去。
+- schema1～12をWORKデータ維持のまま13へ移行し、exerciseLogsと運動設定を正式payloadから除外。
+- 変換前payload全体をbefore_schema13へ退避。既存コピーは上書きせず、before_schema12も不変。退避失敗は安全停止。
+- Cloud Sync／SYNC RESUMEの方式を維持。比較はschema13のWORK内容に統一し、旧hashは原本一致が証明された場合だけ変換。
+- 双方WORK変更時の競合停止、revision／writerId、900KB上限、JSON、WORK機能、6立ち絵、既存SEを維持。
+- スマホ下部をHOME／WORK／CALENDAR／MOREの4項目へ。旧exercise URLはWORKへ戻す。
+- manifestのhealthと運動shortcutを撤去。PWAキャッシュをv1-7-0-work-focusへ更新。
+- 公開前はPC・iPhone両方で更新前JSONを保存し、未同期WORKを先に解決する。
+
 JULIUS WORKROOM v1.6.1 — SYNC RESUME
 - 前回正常同期のUID別hash／revisionとサーバー取得値が一致するときだけ、起動時の未送信ローカルを自動再送。
 - 自動再送のトランザクション内でもrevisionとpayload hashを再確認。双方変更・初回・メタデータ不足・クラウド消失は自動上書きしない。

@@ -59,14 +59,19 @@ function readSyncMeta(uid){
 }
 function rememberSynced(uid,revision,hash){
   if(!uid||!hash)return;
-  try{localStorage.setItem(syncMetaKey(uid),JSON.stringify({version:1,revision:Number(revision)||0,hash,savedAt:Date.now()}))}
+  try{localStorage.setItem(syncMetaKey(uid),JSON.stringify({version:1,fingerprintSchema:13,revision:Number(revision)||0,hash,savedAt:Date.now()}))}
   catch(error){console.warn('Sync metadata could not be stored',error)}
 }
-function normalizedHash(payload){return hashPayload(WorkroomSchema.normalize(payload))}
+function normalizedHash(payload){
+  const workPayload=WorkroomSchema.normalize(payload);
+  // An exercise-only legacy update changes its timestamp, not the WORK content.
+  delete workPayload.updatedAt;
+  return hashPayload(workPayload);
+}
 function startupDecision(localHash,remoteHash,remoteRevision,meta,remoteRawHash=remoteHash){
   if(!remoteHash)return 'choose';
   if(localHash===remoteHash)return 'synced';
-  const trustedMeta=meta?.version===1&&Number.isSafeInteger(meta.revision)&&meta.revision>0&&/^[0-9a-f]{8}$/.test(meta.hash||'');
+  const trustedMeta=meta?.version===1&&meta.fingerprintSchema===13&&Number.isSafeInteger(meta.revision)&&meta.revision>0&&/^[0-9a-f]{8}$/.test(meta.hash||'');
   if(!trustedMeta)return 'choose';
   if(localHash===meta.hash&&Number(remoteRevision)>meta.revision)return 'adopt-cloud';
   // A pending local save is safe to resume only while the server is still our exact baseline.
@@ -84,9 +89,9 @@ function formatTime(value){
 }
 function summary(payload){
   const p=WorkroomSchema.normalize(payload);
-  return {items:p.workItems.length,work:p.logs.filter(l=>!l.micro).length,micro:p.logs.filter(l=>l.micro).length,exercise:p.exerciseLogs.length,inbox:p.inbox.length};
+  return {items:p.workItems.length,work:p.logs.filter(l=>!l.micro).length,micro:p.logs.filter(l=>l.micro).length,inbox:p.inbox.length};
 }
-function summaryText(payload){let s=summary(payload);return `作業項目 ${s.items} / 作業記録 ${s.work} / 小さな一歩 ${s.micro} / 運動 ${s.exercise} / INBOX ${s.inbox}`}
+function summaryText(payload){let s=summary(payload);return `作業項目 ${s.items} / 作業記録 ${s.work} / 小さな一歩 ${s.micro} / INBOX ${s.inbox}`}
 function setStatus(kind,text,error=null){
   state.status=kind;state.statusText=text;state.error=error;
   const button=document.getElementById('cloudStatusBtn'),label=document.getElementById('cloudStatusLabel');
@@ -165,13 +170,21 @@ async function beginForUser(user){
   let remote;try{remote=await getServerState(()=>sequence===state.beginSequence&&state.user?.uid===user.uid)}catch(_){return}
   if(sequence!==state.beginSequence||state.user?.uid!==user.uid)return;
   state.remote=remote;state.baseRevision=Number(remote?.revision)||0;
-  const localHash=hashPayload(data),meta=readSyncMeta(user.uid),remoteRevision=Number(remote?.revision)||0;
+  const localHash=normalizedHash(data),meta=readSyncMeta(user.uid),remoteRevision=Number(remote?.revision)||0;
   let remoteHash;try{remoteHash=remote?.payload?normalizedHash(remote.payload):null}catch(error){setStatus('error','同期を停止した','クラウドのデータ形式を読み込めない。ローカルは維持している。');return}
-  // Translate the previous successful v11 fingerprint only when our migrated copy is unchanged.
-  try{const original=migrationOriginal||JSON.parse(localStorage.getItem(MIGRATION_BACKUP_KEY)||'null')?.payload;if(meta&&original&&meta.hash===hashPayload(original)&&normalizedHash(original)===localHash)meta.hash=localHash}catch(_){}
+  // Translate only a legacy fingerprint proven against the original payload or same server revision.
+  // Never assume that a newer timestamp means the WORK changes can be overwritten.
+  try{
+    if(meta&&meta.fingerprintSchema!==13){
+      const originals=[migrationOriginal,JSON.parse(localStorage.getItem(MIGRATION_BACKUP_KEY)||'null')?.payload,remoteRevision===meta.revision?remote?.payload:null];
+      const baseline=originals.find(original=>original&&meta.hash===hashPayload(original));
+      if(baseline){meta.hash=normalizedHash(baseline);meta.fingerprintSchema=13}
+    }
+  }catch(_){}
   const remoteRawHash=remote?.payload?hashPayload(remote.payload):null;
   const decision=startupDecision(localHash,remoteHash,remoteRevision,meta,remoteRawHash);
   if(remote&&remote.payload&&decision==='synced'){
+    try{keepMigrationBackup(remote.payload)}catch(error){setStatus('error','同期を停止した','移行前の安全コピーを保存できない。元の記録は維持している。');return}
     state.lastSyncedHash=remoteHash;state.active=true;state.dirty=false;rememberSynced(user.uid,remoteRevision,remoteHash);closeDialog('cloudMigrationModal');closeDialog('cloudConflictModal');startListener();setStatus('synced','同期済み');return;
   }
   if(remote&&remote.payload&&decision==='adopt-cloud'){
@@ -190,7 +203,7 @@ function startListener(){
     if(!snap.exists||snap.metadata.hasPendingWrites||state.saving||!state.active)return;
     const remote=snap.data(),revision=Number(remote.revision)||0;if(revision<=state.baseRevision)return;
     try{normalizedHash(remote.payload)}catch(error){state.active=false;setStatus('error','同期を停止した','クラウドのデータ形式を読み込めない。ローカルは維持している。');return}
-    const localHash=hashPayload(cleanPayload(data));
+    const localHash=normalizedHash(cleanPayload(data));
     if(localHash===state.lastSyncedHash&&!state.dirty&&!state.saving){applyRemote(remote,false);return}
     showConflict(remote);
   },error=>{setStatus('error','同期エラー',friendlyError(error))});
@@ -204,7 +217,7 @@ function applyRemote(remote,downloadLocal){
     if(downloadLocal)backupBeforeReplace(data,'before_cloud_adopt');
     data=next;save({cloudApply:true});
   }catch(error){data=previous;state.active=false;setStatus('error','取り込みを停止した','端末への安全な保存ができなかった。元のデータは維持している。');return}
-  state.remote=remote;state.baseRevision=Number(remote.revision)||0;state.lastSyncedHash=hashPayload(data);state.dirty=false;state.conflict=null;state.active=true;
+  state.remote=remote;state.baseRevision=Number(remote.revision)||0;state.lastSyncedHash=normalizedHash(data);state.dirty=false;state.conflict=null;state.active=true;
   rememberSynced(state.user?.uid,state.baseRevision,state.lastSyncedHash);
   restoreTimerRuntime(previous.timer);renderAll();
   closeDialog('cloudMigrationModal');closeDialog('cloudConflictModal');startListener();setStatus('synced','同期済み');
@@ -212,7 +225,7 @@ function applyRemote(remote,downloadLocal){
 async function writeLocal(expectedRevision,backupRemote,expectedRemoteHash=null){
   if(!state.user||!state.ref||state.saving)return;
   state.saving=true;setStatus('saving','保存中');
-  const payload=cleanPayload(data),hash=hashPayload(payload),now=Date.now();
+  const payload=cleanPayload(data),hash=normalizedHash(payload),now=Date.now();
   const payloadBytes=getSyncPayloadBytes(payload);
   if(payloadBytes>CLOUD_PAYLOAD_SAFE_LIMIT){state.saving=false;state.dirty=true;setStatus('error','クラウド容量上限に接近','データが約900KBを超えたため、Firestore文書の上限に達する前に同期を停止した。ローカルとJSONには全データが残っている。');return}
   try{
@@ -220,9 +233,10 @@ async function writeLocal(expectedRevision,backupRemote,expectedRemoteHash=null)
     await state.db.runTransaction(async tx=>{
       const snap=await tx.get(state.ref),currentDoc=snap.exists?snap.data():null,current=Number(currentDoc?.revision)||0;
       if(current!==expectedRevision||(expectedRemoteHash!==null&&(!currentDoc?.payload||hashPayload(currentDoc.payload)!==expectedRemoteHash))){let error=new Error('revision-conflict');error.code='workroom/revision-conflict';error.remote=currentDoc;throw error}
-      tx.set(state.ref,{payload,hash,revision:nextRevision,updatedAt:firebase.firestore.FieldValue.serverTimestamp(),updatedAtMs:now,writerId:state.deviceId,schemaVersion:12,appVersion:APP_VERSION});
+      if(currentDoc?.payload)keepMigrationBackup(currentDoc.payload);
+      tx.set(state.ref,{payload,hash,revision:nextRevision,updatedAt:firebase.firestore.FieldValue.serverTimestamp(),updatedAtMs:now,writerId:state.deviceId,schemaVersion:13,appVersion:APP_VERSION});
     });
-    state.baseRevision=nextRevision;state.lastSyncedHash=hash;state.remote={payload,hash,revision:nextRevision,updatedAtMs:now,writerId:state.deviceId};state.dirty=hashPayload(data)!==hash;state.active=true;state.conflict=null;rememberSynced(state.user.uid,nextRevision,hash);closeDialog('cloudMigrationModal');closeDialog('cloudConflictModal');setStatus(state.dirty?'saving':'synced',state.dirty?'追加変更の同期待ち':'同期済み');
+    state.baseRevision=nextRevision;state.lastSyncedHash=hash;state.remote={payload,hash,revision:nextRevision,updatedAtMs:now,writerId:state.deviceId};state.dirty=normalizedHash(data)!==hash;state.active=true;state.conflict=null;rememberSynced(state.user.uid,nextRevision,hash);closeDialog('cloudMigrationModal');closeDialog('cloudConflictModal');setStatus(state.dirty?'saving':'synced',state.dirty?'追加変更の同期待ち':'同期済み');
   }catch(error){
     if(error.code==='workroom/revision-conflict'){
       const remote=error.remote||await getServerState().catch(()=>null);
@@ -247,7 +261,7 @@ function queueLocalSave(){
 }
 async function syncNow(){
   clearTimeout(state.saveTimer);if(!state.active||state.paused||state.saving||state.conflict||!state.user)return;
-  const currentHash=hashPayload(cleanPayload(data));if(currentHash===state.lastSyncedHash&&!state.dirty){setStatus('synced','同期済み');return}
+  const currentHash=normalizedHash(cleanPayload(data));if(currentHash===state.lastSyncedHash&&!state.dirty){setStatus('synced','同期済み');return}
   await writeLocal(state.baseRevision,false);
 }
 function flushPendingSave(){
